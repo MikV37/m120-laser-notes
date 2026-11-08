@@ -191,7 +191,7 @@ class MainActivity : ComponentActivity() {
                         TopAppBar(
                             title = { Text("M120 • $status") },
                             actions = {
-                                TextButton(onClick = { photoDialogFor = -2 }) { Text("📷", fontSize = 26.sp) }
+                                TextButton(onClick = { photoDialogFor = -2 }) { Text("📷", fontSize = 22.sp) }
                                 IconButton(onClick = { shareCsv() }) {
                                     Icon(Icons.Filled.Share, contentDescription = "Отправить")
                                 }
@@ -271,7 +271,7 @@ class MainActivity : ComponentActivity() {
                                         TextButton(onClick = {
                                             if (e.photo.isBlank()) photoDialogFor = i
                                             else annotating = e.photo
-                                        }) { Text(if (e.photo.isBlank()) "📷" else "🖼", fontSize = 26.sp) }
+                                        }) { Text(if (e.photo.isBlank()) "📷" else "🖼", fontSize = 22.sp) }
                                         IconButton(onClick = {
                                             if (e.photo.isNotBlank()) annoStore.delete(e.photo)
                                             entries.removeAt(i); persist()
