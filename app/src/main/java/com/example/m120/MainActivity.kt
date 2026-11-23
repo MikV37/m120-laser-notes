@@ -18,7 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -191,7 +194,9 @@ class MainActivity : ComponentActivity() {
                         TopAppBar(
                             title = { Text("M120 • $status") },
                             actions = {
-                                TextButton(onClick = { photoDialogFor = -2 }) { Text("📷", fontSize = 22.sp) }
+                                IconButton(onClick = { photoDialogFor = -2 }) {
+                                    Icon(Icons.Filled.AddAPhoto, contentDescription = "Фото без замера")
+                                }
                                 IconButton(onClick = { shareCsv() }) {
                                     Icon(Icons.Filled.Share, contentDescription = "Отправить")
                                 }
@@ -235,7 +240,7 @@ class MainActivity : ComponentActivity() {
                                 )
                             }
                             Text(
-                                "Тап по замеру — подпись, 📷 — фото-аннотация",
+                                "Тап по замеру — подпись, значок камеры — фото-аннотация",
                                 style = MaterialTheme.typography.bodySmall
                             )
                             LazyColumn {
@@ -268,10 +273,19 @@ class MainActivity : ComponentActivity() {
                                             )
                                         }
                                         Text(fmt.format(Date(e.time)))
-                                        TextButton(onClick = {
+                                        IconButton(onClick = {
                                             if (e.photo.isBlank()) photoDialogFor = i
                                             else annotating = e.photo
-                                        }) { Text(if (e.photo.isBlank()) "📷" else "🖼", fontSize = 22.sp) }
+                                        }) {
+                                            if (e.photo.isBlank())
+                                                Icon(Icons.Filled.PhotoCamera, contentDescription = "Добавить фото")
+                                            else
+                                                Icon(
+                                                    Icons.Filled.Image,
+                                                    contentDescription = "Открыть фото",
+                                                    tint = MaterialTheme.colorScheme.primary
+                                                )
+                                        }
                                         IconButton(onClick = {
                                             if (e.photo.isNotBlank()) annoStore.delete(e.photo)
                                             entries.removeAt(i); persist()
