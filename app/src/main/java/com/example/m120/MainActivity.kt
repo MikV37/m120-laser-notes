@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Share
@@ -34,6 +35,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -61,8 +65,18 @@ data class Entry(
     val time: Long = System.currentTimeMillis(),
     val selected: Boolean = true,
     val label: String = "",
-    val photo: String = ""   // имя файла фото-аннотации, "" если нет
-)
+    val photo: String = "",  // имя файла фото-аннотации, "" если нет
+    val kind: Int = 0        // 0 длина (м), 1 площадь (м²), 2 объём (м³)
+) {
+    val unit: String get() = when (kind) { 1 -> "м²"; 2 -> "м³"; else -> "м" }
+
+    /** Текст значения для журнала и экспорта. */
+    fun display(): String = when {
+        kind == 0 && meters == 0.0 && photo.isNotBlank() -> "Фото"
+        kind == 0 -> "%.3f м".format(meters)
+        else -> "%.2f $unit".format(meters)
+    }
+}
 
 class MainActivity : ComponentActivity() {
     private lateinit var ble: BleManager
@@ -93,6 +107,11 @@ class MainActivity : ComponentActivity() {
                 var editIndex by remember { mutableIntStateOf(-1) }
                 var editText by remember { mutableStateOf("") }
 
+                // --- режим: 0 длина, 1 площадь (2 замера), 2 объём (3 замера) ---
+                var mode by remember { mutableIntStateOf(0) }
+                val pending = remember { mutableStateListOf<Double>() }   // замеры, ждущие расчёта
+                var sigmaDialog by remember { mutableStateOf(false) }
+
                 // --- фото-аннотации ---
                 var annotating by remember { mutableStateOf<String?>(null) }  // фото в редакторе
                 var photoDialogFor by remember { mutableIntStateOf(-1) }      // -1 нет, -2 без замера, >=0 замер
@@ -100,6 +119,14 @@ class MainActivity : ComponentActivity() {
                 var cameraFile by remember { mutableStateOf<File?>(null) }
 
                 fun persist() = store.save(entries.toList())
+
+                fun addArea(a: Double, b: Double) {
+                    entries.add(0, Entry(a * b, kind = 1, label = "%.3f × %.3f".format(a, b)))
+                }
+
+                fun addVolume(a: Double, b: Double, c: Double) {
+                    entries.add(0, Entry(a * b * c, kind = 2, label = "%.3f × %.3f × %.3f".format(a, b, c)))
+                }
 
                 fun attachPhoto(name: String) {
                     when {
@@ -156,24 +183,39 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    ble.measurements.collect {
-                        entries.add(0, Entry(it))
+                    ble.measurements.collect { m ->
+                        entries.add(0, Entry(m))
+                        if (mode > 0) {
+                            pending.add(m)
+                            val need = if (mode == 1) 2 else 3
+                            if (pending.size >= need) {
+                                val a = pending[0]; val b = pending[1]
+                                addArea(a, b)
+                                if (mode == 2) addVolume(a, b, pending[2])
+                                pending.clear()
+                            }
+                        }
                         persist()
                     }
                 }
 
-                val sum = entries.filter { it.selected }.sumOf { it.meters }
+                val selLengths = entries.filter { it.selected && it.kind == 0 && it.meters > 0 }
+                val sum = selLengths.sumOf { it.meters }
+                val sumArea = entries.filter { it.selected && it.kind == 1 }.sumOf { it.meters }
                 val fmt = remember { SimpleDateFormat("HH:mm:ss", Locale.getDefault()) }
                 val fmtFull = remember { SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()) }
 
                 fun shareCsv() {
-                    val sb = StringBuilder("Дата;Подпись;Метры\n")
+                    val sb = StringBuilder("Дата;Подпись;Значение;Ед.\n")
                     entries.asReversed().forEach { e ->
                         sb.append(fmtFull.format(Date(e.time))).append(';')
                             .append(e.label.replace(';', ',')).append(';')
-                            .append("%.3f".format(e.meters).replace('.', ',')).append('\n')
+                            .append("%.3f".format(e.meters).replace('.', ',')).append(';')
+                            .append(e.unit).append('\n')
                     }
-                    sb.append(";Сумма (выбранные);").append("%.3f".format(sum).replace('.', ','))
+                    sb.append(";Сумма длин (выбранные);").append("%.3f".format(sum).replace('.', ',')).append(";м\n")
+                    if (sumArea > 0)
+                        sb.append(";Сумма площадей (выбранные);").append("%.2f".format(sumArea).replace('.', ',')).append(";м²\n")
                     val intent = Intent(Intent.ACTION_SEND)
                         .setType("text/plain")
                         .putExtra(Intent.EXTRA_SUBJECT, "Замеры M120")
@@ -186,7 +228,7 @@ class MainActivity : ComponentActivity() {
                     AnnotationScreen(
                         store = annoStore,
                         photoName = current,
-                        lastMeasure = entries.firstOrNull { it.meters > 0 }?.meters,
+                        lastMeasure = entries.firstOrNull { it.kind == 0 && it.meters > 0 }?.meters,
                         onClose = { annotating = null }
                     )
                 } else {
@@ -194,6 +236,9 @@ class MainActivity : ComponentActivity() {
                         TopAppBar(
                             title = { Text("M120 • $status") },
                             actions = {
+                                IconButton(onClick = { sigmaDialog = true }) {
+                                    Icon(Icons.Filled.Functions, contentDescription = "Расчёт по выбранным")
+                                }
                                 IconButton(onClick = { photoDialogFor = -2 }) {
                                     Icon(Icons.Filled.AddAPhoto, contentDescription = "Фото без замера")
                                 }
@@ -202,7 +247,7 @@ class MainActivity : ComponentActivity() {
                                 }
                                 IconButton(onClick = {
                                     entries.forEach { if (it.photo.isNotBlank()) annoStore.delete(it.photo) }
-                                    entries.clear(); persist()
+                                    entries.clear(); pending.clear(); persist()
                                 }) {
                                     Icon(Icons.Filled.Delete, contentDescription = "Очистить")
                                 }
@@ -228,16 +273,44 @@ class MainActivity : ComponentActivity() {
                                     modifier = Modifier.weight(1f)
                                 ) { Text("Отключить") }
                             }
+
+                            // --- переключатель режима ---
+                            SingleChoiceSegmentedButtonRow(
+                                Modifier.fillMaxWidth().padding(top = 10.dp)
+                            ) {
+                                listOf("Длина", "Площадь", "Объём").forEachIndexed { i, t ->
+                                    SegmentedButton(
+                                        selected = mode == i,
+                                        onClick = { mode = i; pending.clear() },
+                                        shape = SegmentedButtonDefaults.itemShape(i, 3)
+                                    ) { Text(t) }
+                                }
+                            }
+                            if (mode > 0) {
+                                val need = if (mode == 1) 2 else 3
+                                val got = pending.joinToString(" × ") { "%.3f".format(it) }
+                                Text(
+                                    (if (mode == 1) "Площадь: " else "Объём: ") +
+                                            "жду замер ${pending.size + 1} из $need" +
+                                            (if (got.isNotEmpty()) "  ($got)" else ""),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(top = 6.dp)
+                                )
+                            }
+
                             Card(
                                 Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 12.dp)
                             ) {
-                                Text(
-                                    "Сумма: %.3f м".format(sum),
-                                    fontSize = 28.sp,
-                                    modifier = Modifier.padding(16.dp)
-                                )
+                                Column(Modifier.padding(16.dp)) {
+                                    Text("Сумма: %.3f м".format(sum), fontSize = 28.sp)
+                                    if (sumArea > 0) Text(
+                                        "Площадь: %.2f м²".format(sumArea),
+                                        fontSize = 20.sp
+                                    )
+                                }
                             }
                             Text(
                                 "Тап по замеру — подпись, значок камеры — фото-аннотация",
@@ -263,9 +336,10 @@ class MainActivity : ComponentActivity() {
                                         )
                                         Column(Modifier.weight(1f)) {
                                             Text(
-                                                if (e.meters == 0.0 && e.photo.isNotBlank()) "Фото"
-                                                else "%.3f м".format(e.meters),
-                                                fontSize = 20.sp
+                                                e.display(),
+                                                fontSize = 20.sp,
+                                                color = if (e.kind > 0) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurface
                                             )
                                             if (e.label.isNotBlank()) Text(
                                                 e.label,
@@ -295,6 +369,37 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
+
+                // --- Σ: расчёт по отмеченным длинам ---
+                if (sigmaDialog) {
+                    val v = selLengths.map { it.meters }
+                    val text = buildString {
+                        append("Выбрано длин: ${v.size}\n")
+                        append("Сумма (периметр): %.3f м\n".format(sum))
+                        if (v.size == 2) append("Площадь: %.3f × %.3f = %.2f м²\n".format(v[0], v[1], v[0] * v[1]))
+                        if (v.size == 3) {
+                            append("Площадь: %.3f × %.3f = %.2f м²\n".format(v[0], v[1], v[0] * v[1]))
+                            append("Объём: %.3f × %.3f × %.3f = %.2f м³\n".format(v[0], v[1], v[2], v[0] * v[1] * v[2]))
+                        }
+                        if (v.size !in 2..3) append("\nДля площади отметь 2 длины, для объёма — 3.")
+                    }
+                    AlertDialog(
+                        onDismissRequest = { sigmaDialog = false },
+                        title = { Text("Расчёт по выбранным") },
+                        text = { Text(text) },
+                        confirmButton = {
+                            if (v.size in 2..3) TextButton(onClick = {
+                                addArea(v[0], v[1])
+                                if (v.size == 3) addVolume(v[0], v[1], v[2])
+                                persist()
+                                sigmaDialog = false
+                            }) { Text("В журнал") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { sigmaDialog = false }) { Text("Закрыть") }
+                        }
+                    )
                 }
 
                 if (photoDialogFor != -1) {

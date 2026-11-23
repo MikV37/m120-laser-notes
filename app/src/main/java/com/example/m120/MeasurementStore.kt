@@ -19,7 +19,8 @@ class MeasurementStore(context: Context) {
                     time = o.getLong("t"),
                     selected = o.optBoolean("s", true),
                     label = o.optString("l", ""),
-                    photo = o.optString("p", "")
+                    photo = o.optString("p", ""),
+                    kind = o.optInt("k", 0)
                 )
             }
         } catch (e: Exception) {
@@ -37,6 +38,7 @@ class MeasurementStore(context: Context) {
                     .put("s", e.selected)
                     .put("l", e.label)
                     .put("p", e.photo)
+                    .put("k", e.kind)
             )
         }
         prefs.edit().putString("entries", arr.toString()).apply()
