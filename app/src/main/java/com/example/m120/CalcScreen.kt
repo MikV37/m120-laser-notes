@@ -14,11 +14,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -36,12 +37,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sqrt
 
 /** Одна строка истории: формула = результат. */
 data class CalcItem(val expr: String, val result: Double)
@@ -127,6 +131,36 @@ private fun fmtNum(v: Double): String =
     if (v == Math.rint(v) && abs(v) < 1e9) "%.0f".format(v)
     else "%.3f".format(v).trimEnd('0').trimEnd('.', ',')
 
+/** Готовая формула: имя, названия параметров, единица результата (0 м, 1 м², 2 м³), расчёт. */
+private data class Formula(
+    val name: String,
+    val hint: String,
+    val params: List<String>,
+    val kind: Int,
+    val calc: (List<Double>) -> Double?
+)
+
+private val formulas = listOf(
+    Formula("Прямоугольник — площадь", "a × b", listOf("a", "b"), 1) { it[0] * it[1] },
+    Formula("Прямоугольник — периметр", "2·(a + b)", listOf("a", "b"), 0) { 2 * (it[0] + it[1]) },
+    Formula("Стены комнаты — площадь", "2·(a + b)·h", listOf("a", "b", "h"), 1) { 2 * (it[0] + it[1]) * it[2] },
+    Formula("Треугольник — по 3 сторонам", "Герон", listOf("a", "b", "c"), 1) { v ->
+        val p = (v[0] + v[1] + v[2]) / 2
+        val s = p * (p - v[0]) * (p - v[1]) * (p - v[2])
+        if (s > 0) sqrt(s) else null
+    },
+    Formula("Треугольник — основание × высота", "a·h / 2", listOf("a", "h"), 1) { it[0] * it[1] / 2 },
+    Formula("Трапеция — площадь", "(a + b)/2 · h", listOf("a", "b", "h"), 1) { (it[0] + it[1]) / 2 * it[2] },
+    Formula("Гипотенуза (диагональ)", "√(a² + b²)", listOf("a", "b"), 0) { sqrt(it[0] * it[0] + it[1] * it[1]) },
+    Formula("Катет (высота по диагонали)", "√(c² − a²)", listOf("c", "a"), 0) { v ->
+        val d = v[0] * v[0] - v[1] * v[1]
+        if (d > 0) sqrt(d) else null
+    },
+    Formula("Круг — площадь по диаметру", "π·d² / 4", listOf("d"), 1) { PI * it[0] * it[0] / 4 },
+    Formula("Цилиндр — объём", "π·d²/4 · h", listOf("d", "h"), 2) { PI * it[0] * it[0] / 4 * it[1] },
+    Formula("Параллелепипед — объём", "a × b × c", listOf("a", "b", "c"), 2) { it[0] * it[1] * it[2] }
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CalcScreen(
@@ -138,8 +172,13 @@ fun CalcScreen(
     var expr by remember { mutableStateOf("") }
     val items = remember { mutableStateListOf<CalcItem>().apply { addAll(history.load()) } }
     var unitKind by remember { mutableIntStateOf(0) }    // единица для записи в журнал
-    var tab by remember { mutableIntStateOf(0) }         // 0 замеры, 1 история
+    var tab by remember { mutableIntStateOf(0) }         // 0 замеры, 1 история, 2 формулы
     val live = evalExpr(expr)
+
+    // --- состояние вкладки «Формулы» ---
+    var fIdx by remember { mutableIntStateOf(-1) }       // выбранная формула
+    val slots = remember { mutableStateListOf<Double?>() }
+    var slot by remember { mutableIntStateOf(0) }        // активный параметр
 
     fun put(t: String) { expr += t }
     fun putNumber(v: Double) {
@@ -153,6 +192,19 @@ fun CalcScreen(
         history.save(items.toList())
         expr = fmtNum(r)
     }
+    fun pickFormula(i: Int) {
+        fIdx = i
+        slots.clear(); repeat(formulas[i].params.size) { slots.add(null) }
+        slot = 0
+    }
+    fun fillSlot(v: Double) {
+        if (fIdx < 0 || slot !in slots.indices) return
+        slots[slot] = v
+        val next = slots.indexOfFirst { it == null }
+        if (next >= 0) slot = next
+    }
+
+    val measured = entries.filter { it.meters > 0 }
 
     Scaffold(topBar = {
         TopAppBar(
@@ -208,37 +260,122 @@ fun CalcScreen(
                 ) { Text("В журнал", fontSize = 16.sp) }
             }
 
-            // --- вкладки: замеры / история ---
+            // --- вкладки ---
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                listOf("Замеры", "История").forEachIndexed { i, t ->
+                listOf("Замеры", "История", "Формулы").forEachIndexed { i, t ->
                     SegmentedButton(
                         selected = tab == i,
                         onClick = { tab = i },
-                        shape = SegmentedButtonDefaults.itemShape(i, 2)
+                        shape = SegmentedButtonDefaults.itemShape(i, 3)
                     ) { Text(t) }
                 }
             }
-            LazyColumn(Modifier.fillMaxWidth().weight(1f).padding(vertical = 4.dp)) {
-                if (tab == 0) {
-                    items(entries.filter { it.meters > 0 }) { e ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable { putNumber(e.meters) }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(e.display(), fontSize = 18.sp, modifier = Modifier.weight(1f))
-                            if (e.label.isNotBlank())
-                                Text(e.label, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+
+            Column(Modifier.fillMaxWidth().weight(1f).padding(vertical = 4.dp)) {
+                when (tab) {
+                    0 -> LazyColumn(Modifier.fillMaxWidth()) {
+                        items(measured) { e ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { putNumber(e.meters) }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(e.display(), fontSize = 18.sp, modifier = Modifier.weight(1f))
+                                if (e.label.isNotBlank())
+                                    Text(e.label, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                            }
                         }
                     }
-                } else {
-                    items(items) { h ->
+                    1 -> LazyColumn(Modifier.fillMaxWidth()) {
+                        items(items) { h ->
+                            Row(
+                                Modifier.fillMaxWidth().clickable { putNumber(h.result) }.padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    h.expr, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text("= ${fmtNum(h.result)}", fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                    }
+                    else -> if (fIdx < 0) {
+                        LazyColumn(Modifier.fillMaxWidth()) {
+                            items(formulas.indices.toList()) { i ->
+                                val f = formulas[i]
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { pickFormula(i) }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(f.name, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                                    Text(f.hint, style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    } else {
+                        val f = formulas[fIdx]
+                        val vals = slots.toList()
+                        val result = if (vals.all { it != null }) f.calc(vals.map { it!! }) else null
+                        val unit = when (f.kind) { 1 -> "м²"; 2 -> "м³"; else -> "м" }
+
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(f.name, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { fIdx = -1 }) { Text("✕ Другая") }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            f.params.forEachIndexed { i, p ->
+                                FilterChip(
+                                    selected = slot == i,
+                                    onClick = { slot = i },
+                                    label = { Text("$p = ${slots.getOrNull(i)?.let { fmtNum(it) } ?: "—"}") }
+                                )
+                            }
+                        }
                         Row(
-                            Modifier.fillMaxWidth().clickable { putNumber(h.result) }.padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            Modifier.fillMaxWidth().padding(top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(h.expr, style = MaterialTheme.typography.bodyMedium, maxLines = 1,
-                                modifier = Modifier.weight(1f))
-                            Text("= ${fmtNum(h.result)}", fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
+                            Text(
+                                when {
+                                    result != null -> "= ${"%.3f".format(result)} $unit"
+                                    vals.all { it != null } -> "Невозможно"
+                                    else -> "Тапни замер для «${f.params[slot]}»"
+                                },
+                                fontSize = 18.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (live != null) OutlinedButton(onClick = { fillSlot(live) }) { Text("С табло") }
+                        }
+                        if (result != null) Row(
+                            Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    val label = f.name + ": " +
+                                            f.params.indices.joinToString(", ") { "${f.params[it]}=${fmtNum(vals[it]!!)}" }
+                                    onSaveEntry(result, f.kind, label)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("В журнал") }
+                            OutlinedButton(
+                                onClick = { putNumber(result); tab = 0 },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("В формулу") }
+                        }
+                        LazyColumn(Modifier.fillMaxWidth().weight(1f)) {
+                            items(measured) { e ->
+                                Row(
+                                    Modifier.fillMaxWidth().clickable { fillSlot(e.meters) }.padding(vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(e.display(), fontSize = 18.sp, modifier = Modifier.weight(1f))
+                                    if (e.label.isNotBlank())
+                                        Text(e.label, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
