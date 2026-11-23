@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddAPhoto
+import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Functions
 import androidx.compose.material.icons.filled.Image
@@ -82,6 +83,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var ble: BleManager
     private lateinit var store: MeasurementStore
     private lateinit var annoStore: AnnotationStore
+    private lateinit var calcStore: CalcHistoryStore
 
     @OptIn(ExperimentalMaterial3Api::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -89,6 +91,7 @@ class MainActivity : ComponentActivity() {
         ble = BleManager(this)
         store = MeasurementStore(this)
         annoStore = AnnotationStore(this)
+        calcStore = CalcHistoryStore(this)
 
         val perms = if (Build.VERSION.SDK_INT >= 31)
             arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
@@ -111,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 var mode by remember { mutableIntStateOf(0) }
                 val pending = remember { mutableStateListOf<Double>() }   // замеры, ждущие расчёта
                 var sigmaDialog by remember { mutableStateOf(false) }
+                var calcOpen by remember { mutableStateOf(false) }
 
                 // --- фото-аннотации ---
                 var annotating by remember { mutableStateOf<String?>(null) }  // фото в редакторе
@@ -231,11 +235,25 @@ class MainActivity : ComponentActivity() {
                         lastMeasure = entries.firstOrNull { it.kind == 0 && it.meters > 0 }?.meters,
                         onClose = { annotating = null }
                     )
+                } else if (calcOpen) {
+                    CalcScreen(
+                        entries = entries,
+                        history = calcStore,
+                        onSaveEntry = { value, kind, label ->
+                            entries.add(0, Entry(value, kind = kind, label = label))
+                            persist()
+                            calcOpen = false
+                        },
+                        onClose = { calcOpen = false }
+                    )
                 } else {
                     Scaffold(topBar = {
                         TopAppBar(
                             title = { Text("M120 • $status") },
                             actions = {
+                                IconButton(onClick = { calcOpen = true }) {
+                                    Icon(Icons.Filled.Calculate, contentDescription = "Калькулятор")
+                                }
                                 IconButton(onClick = { sigmaDialog = true }) {
                                     Icon(Icons.Filled.Functions, contentDescription = "Расчёт по выбранным")
                                 }
