@@ -8,6 +8,8 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.media.ExifInterface
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
@@ -163,7 +165,7 @@ private fun drawAnnotations(
     }
 }
 
-/** Склеивает фото с разметкой в PNG. */
+/** Склеивает фото с разметкой в PNG. Тяжёлая операция — вызывать только из фонового потока. */
 private fun exportPng(store: AnnotationStore, photoName: String, lines: List<AnnoLine>) {
     val src = decodeScaled(store.photoFile(photoName).absolutePath) ?: return
     val out = src.copy(Bitmap.Config.ARGB_8888, true)
@@ -182,6 +184,7 @@ fun AnnotationScreen(
     onClose: () -> Unit            // выход с сохранением
 ) {
     val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
     val bitmap = remember(photoName) {
         decodeScaled(store.photoFile(photoName).absolutePath)
     }
@@ -194,6 +197,7 @@ fun AnnotationScreen(
     var editLine by remember { mutableIntStateOf(-1) }
     var editText by remember { mutableStateOf("") }
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
+    var busy by remember { mutableStateOf(false) }       // идёт подготовка PNG
 
     // --- инструменты ---
     var tool by remember { mutableIntStateOf(0) }        // 0 линия, 1 стрелка, 2 рамка, 3 текст
@@ -230,9 +234,20 @@ fun AnnotationScreen(
 
     fun autoLabel() = lastMeasure?.let { "%.3f м".format(it) } ?: ""
 
-    fun persistAll() {
-        store.save(Annotation(photoName, lines.toList()))
-        exportPng(store, photoName, lines.toList())
+    /**
+     * Сохраняет разметку (быстро, сразу) и запускает экспорт PNG в фоне.
+     * [then] вызывается в главном потоке после готовности PNG.
+     */
+    fun persistAll(then: () -> Unit = {}) {
+        val snapshot = lines.toList()
+        store.save(Annotation(photoName, snapshot))
+        Thread {
+            try {
+                exportPng(store, photoName, snapshot)
+            } catch (_: Exception) {
+            }
+            mainHandler.post { then() }
+        }.start()
     }
 
     fun saveAndClose() {
@@ -241,37 +256,47 @@ fun AnnotationScreen(
     }
 
     fun shareImage() {
-        persistAll()
-        val uri = FileProvider.getUriForFile(
-            context, "com.example.m120.fileprovider", store.pngFile(photoName)
-        )
-        context.startActivity(
-            Intent.createChooser(
-                Intent(Intent.ACTION_SEND)
-                    .setType("image/png")
-                    .putExtra(Intent.EXTRA_STREAM, uri)
-                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                "Отправить изображение"
+        if (busy) return
+        busy = true
+        Toast.makeText(context, "Готовлю изображение…", Toast.LENGTH_SHORT).show()
+        persistAll {
+            busy = false
+            val uri = FileProvider.getUriForFile(
+                context, "com.example.m120.fileprovider", store.pngFile(photoName)
             )
-        )
+            context.startActivity(
+                Intent.createChooser(
+                    Intent(Intent.ACTION_SEND)
+                        .setType("image/png")
+                        .putExtra(Intent.EXTRA_STREAM, uri)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                    "Отправить изображение"
+                )
+            )
+        }
     }
 
     fun saveToGallery() {
-        persistAll()
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, "M120_${System.currentTimeMillis()}.png")
-            put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-            if (Build.VERSION.SDK_INT >= 29)
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/M120")
-        }
-        val uri = context.contentResolver.insert(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
-        )
-        if (uri != null) {
-            context.contentResolver.openOutputStream(uri)?.use { out ->
-                store.pngFile(photoName).inputStream().use { it.copyTo(out) }
+        if (busy) return
+        busy = true
+        Toast.makeText(context, "Готовлю изображение…", Toast.LENGTH_SHORT).show()
+        persistAll {
+            busy = false
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, "M120_${System.currentTimeMillis()}.png")
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                if (Build.VERSION.SDK_INT >= 29)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/M120")
             }
-            Toast.makeText(context, "Сохранено: Галерея → Pictures/M120", Toast.LENGTH_LONG).show()
+            val uri = context.contentResolver.insert(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values
+            )
+            if (uri != null) {
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    store.pngFile(photoName).inputStream().use { it.copyTo(out) }
+                }
+                Toast.makeText(context, "Сохранено: Галерея → Pictures/M120", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -439,10 +464,12 @@ fun AnnotationScreen(
             ) {
                 OutlinedButton(
                     onClick = { saveToGallery() },
+                    enabled = !busy,
                     modifier = Modifier.weight(1f)
-                ) { Text("В галерею") }
+                ) { Text(if (busy) "Подготовка…" else "В галерею") }
                 OutlinedButton(
                     onClick = { shareImage() },
+                    enabled = !busy,
                     modifier = Modifier.weight(1f)
                 ) { Text("Поделиться") }
             }
@@ -472,7 +499,7 @@ fun AnnotationScreen(
             },
             confirmButton = {
                 TextButton(onClick = {
-                    if (editLine >= 0) lines[editLine] = lines[editLine].copy(label = editText)
+                    if (editLine in lines.indices) lines[editLine] = lines[editLine].copy(label = editText)
                     editLine = -1
                 }) { Text("ОК") }
             },
