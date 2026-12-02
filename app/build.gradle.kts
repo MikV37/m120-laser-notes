@@ -1,7 +1,14 @@
+import java.text.SimpleDateFormat
+import java.util.Date
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
 }
+
+// Номер сборки = момент сборки; виден в заголовке приложения
+val buildStamp: String = SimpleDateFormat("dd.MM HH:mm").format(Date())
+val buildCode: Int = (System.currentTimeMillis() / 60000L % Int.MAX_VALUE).toInt()
 
 android {
     namespace = "com.example.m120"
@@ -15,8 +22,8 @@ android {
         applicationId = "com.example.m120"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = buildCode
+        versionName = "1.1 ($buildStamp)"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -36,6 +43,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

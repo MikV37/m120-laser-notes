@@ -249,7 +249,16 @@ class MainActivity : ComponentActivity() {
                 } else {
                     Scaffold(topBar = {
                         TopAppBar(
-                            title = { Text("M120 • $status") },
+                            title = {
+                                Column {
+                                    Text("M120 • $status", fontSize = 17.sp)
+                                    Text(
+                                        "сборка ${BuildConfig.VERSION_NAME}",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            },
                             actions = {
                                 IconButton(onClick = { calcOpen = true }) {
                                     Icon(Icons.Filled.Calculate, contentDescription = "Калькулятор")

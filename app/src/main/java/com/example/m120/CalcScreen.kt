@@ -171,7 +171,7 @@ fun CalcScreen(
 ) {
     var expr by remember { mutableStateOf("") }
     val items = remember { mutableStateListOf<CalcItem>().apply { addAll(history.load()) } }
-    var unitKind by remember { mutableIntStateOf(0) }    // единица для записи в журнал
+    var unitSel by remember { mutableIntStateOf(0) }     // 0 без единицы, 1 м, 2 м², 3 м³
     var tab by remember { mutableIntStateOf(0) }         // 0 замеры, 1 история, 2 формулы
     val live = evalExpr(expr)
 
@@ -191,6 +191,12 @@ fun CalcScreen(
         items.add(0, CalcItem(expr, r))
         history.save(items.toList())
         expr = fmtNum(r)
+    }
+    fun saveFromBoard() {
+        val v = live ?: return
+        // без единицы → пишем как длину с пометкой, чтобы было видно, что это просто число
+        if (unitSel == 0) onSaveEntry(v, 0, "расч.: $expr")
+        else onSaveEntry(v, unitSel - 1, expr)
     }
     fun pickFormula(i: Int) {
         fIdx = i
@@ -244,20 +250,20 @@ fun CalcScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                SingleChoiceSegmentedButtonRow(Modifier.weight(1.2f)) {
-                    listOf("м", "м²", "м³").forEachIndexed { i, u ->
+                SingleChoiceSegmentedButtonRow(Modifier.weight(1.5f)) {
+                    listOf("—", "м", "м²", "м³").forEachIndexed { i, u ->
                         SegmentedButton(
-                            selected = unitKind == i,
-                            onClick = { unitKind = i },
-                            shape = SegmentedButtonDefaults.itemShape(i, 3)
-                        ) { Text(u, fontSize = 16.sp) }
+                            selected = unitSel == i,
+                            onClick = { unitSel = i },
+                            shape = SegmentedButtonDefaults.itemShape(i, 4)
+                        ) { Text(u, fontSize = 15.sp) }
                     }
                 }
                 Button(
                     enabled = live != null,
-                    onClick = { live?.let { onSaveEntry(it, unitKind, expr) } },
+                    onClick = { saveFromBoard() },
                     modifier = Modifier.weight(1f).height(44.dp)
-                ) { Text("В журнал", fontSize = 16.sp) }
+                ) { Text("В журнал", fontSize = 15.sp) }
             }
 
             // --- вкладки ---
